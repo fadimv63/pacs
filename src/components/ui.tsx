@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, ElementType, ReactNode } from 'react';
+import { motion } from 'framer-motion';
 
 export function useMedia(q: string): boolean {
   const [m, setM] = useState(() => (typeof matchMedia !== 'undefined' ? matchMedia(q).matches : false));
@@ -25,7 +26,7 @@ export function Segmented<T extends string>({
   className = '',
 }: {
   value: T;
-  options: { value: T; label: ReactNode; sub?: string }[];
+  options: { value: T; label: ReactNode; sub?: string; disabled?: boolean }[];
   onChange: (v: T) => void;
   label: string;
   small?: boolean;
@@ -39,6 +40,8 @@ export function Segmented<T extends string>({
           type="button"
           role="radio"
           aria-checked={o.value === value}
+          aria-disabled={o.disabled || undefined}
+          disabled={o.disabled}
           data-on={o.value === value}
           className="seg-btn"
           onClick={() => onChange(o.value)}
@@ -82,15 +85,17 @@ export function Check({
   onChange,
   children,
   price,
+  disabled,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   children: ReactNode;
   price?: string;
+  disabled?: boolean;
 }) {
   return (
-    <label className="check" data-on={checked}>
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className="check" data-on={checked} data-disabled={disabled || undefined}>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
       <span className="check-box" aria-hidden="true">
         <svg viewBox="0 0 12 12" width="10" height="10">
           <path d="M2 6.5 5 9l5-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
@@ -121,17 +126,22 @@ export function Sheet({
   footer?: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Keep the latest onClose without re-running the effect below. Re-running it on every render
+  // stole focus from inputs inside the sheet after each keystroke.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && closeRef.current();
     window.addEventListener('keydown', onKey);
     document.body.style.overflow = 'hidden';
-    ref.current?.focus();
+    const panel = ref.current;
+    if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
     return () => {
       window.removeEventListener('keydown', onKey);
       document.body.style.overflow = '';
     };
-  }, [open, onClose]);
+  }, [open]);
 
   return (
     <div className={`sheet-root ${className}`} data-open={open} style={style} {...(!open ? { inert: true } : {})}>
@@ -211,55 +221,38 @@ export function ConfirmButton({
   );
 }
 
-/** Fade + rise once when scrolled into view (any pixel visible). Never stays hidden: falls back to visible. */
+/** Fade + rise once when scrolled into view (any pixel visible), so it can never stay hidden on a short screen. */
 export function Reveal({
-  as: Tag = 'div',
+  as = 'div',
   delay = 0,
   y = 24,
-  className = '',
+  duration = 0.5,
+  className,
   style,
   children,
   ...rest
 }: {
-  as?: string;
+  as?: 'div' | 'h2' | 'article' | 'section' | 'p' | 'blockquote' | 'em';
   delay?: number;
   y?: number;
+  duration?: number;
   className?: string;
   style?: CSSProperties;
   children?: ReactNode;
   [k: string]: unknown;
 }) {
-  const ref = useRef<HTMLElement>(null);
-  const [on, setOn] = useState(false);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (typeof IntersectionObserver === 'undefined') {
-      setOn(true);
-      return;
-    }
-    const io = new IntersectionObserver(
-      (es) => {
-        if (es.some((e) => e.isIntersecting)) {
-          setOn(true);
-          io.disconnect();
-        }
-      },
-      { threshold: 0 },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
-  const T = Tag as React.ElementType;
+  const M = (motion as unknown as Record<string, ElementType>)[as];
   return (
-    <T
-      ref={ref}
-      className={`rv ${className}`}
-      data-in={on}
-      style={{ '--rv-delay': `${delay}ms`, '--rv-y': `${y}px`, ...style } as CSSProperties}
+    <M
+      className={className}
+      style={style}
+      initial={{ opacity: 0, y }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, amount: 'some' }}
+      transition={{ duration, delay, ease: [0.22, 1, 0.36, 1] }}
       {...rest}
     >
       {children}
-    </T>
+    </M>
   );
 }

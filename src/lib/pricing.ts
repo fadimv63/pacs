@@ -1,31 +1,30 @@
-import { FLAVORS, SIZES, SWEETNESS, TOPPINGS } from '../data/flavors';
+import { FLAVORS, SWEETNESS } from '../data/flavors';
 import type { Flavor } from '../data/flavors';
-import type { Line, SizeId, SweetId } from '../types';
+import type { Line, SweetId } from '../types';
 import { WHATSAPP } from '../config';
+import { productsStore } from './data';
+import { useMem } from './mem';
 
 export const fmt = (n: number) => '₹' + Math.round(n).toLocaleString('en-IN');
 
 export const flavorById = (id: string): Flavor => FLAVORS.find((f) => f.id === id) ?? FLAVORS[0];
 
-export function unitPrice(flavorId: string, size: SizeId, toppings: string[]): number {
-  const f = flavorById(flavorId);
-  const s = SIZES.find((x) => x.id === size)?.add ?? 0;
-  const t = toppings.reduce((a, id) => a + (TOPPINGS.find((x) => x.id === id)?.price ?? 0), 0);
-  return f.price + s + t;
-}
+/** Database price when loaded, config price until then. */
+export const priceOf = (id: string): number => productsStore.get().map?.[id]?.price ?? flavorById(id).price;
 
-export const lineKey = (flavorId: string, size: SizeId, sweetness: SweetId, toppings: string[]) =>
-  [flavorId, size, sweetness, [...toppings].sort().join('+')].join('|');
+/** Jars left, or null when stock is unknown (not loaded): unknown never blocks customers. */
+export const stockOf = (id: string): number | null => {
+  const m = productsStore.get().map;
+  return m && m[id] ? m[id].stock : null;
+};
 
-export function makeLine(
-  flavorId: string,
-  size: SizeId,
-  sweetness: SweetId,
-  toppings: string[],
-  qty = 1,
-): Line {
-  const t = [...toppings].sort();
-  return { key: lineKey(flavorId, size, sweetness, t), flavorId, size, sweetness, toppings: t, qty };
+/** Subscribe a component to price/stock changes. */
+export const useProducts = () => useMem(productsStore);
+
+export const lineKey = (flavorId: string, sweetness: SweetId) => `${flavorId}|${sweetness}`;
+
+export function makeLine(flavorId: string, sweetness: SweetId, qty = 1): Line {
+  return { key: lineKey(flavorId, sweetness), flavorId, sweetness, qty };
 }
 
 export function addLine(lines: Line[], line: Line): Line[] {
@@ -35,26 +34,15 @@ export function addLine(lines: Line[], line: Line): Line[] {
 }
 
 export function changeQty(lines: Line[], key: string, delta: number): Line[] {
-  return lines
-    .map((l) => (l.key === key ? { ...l, qty: l.qty + delta } : l))
-    .filter((l) => l.qty > 0);
+  return lines.map((l) => (l.key === key ? { ...l, qty: l.qty + delta } : l)).filter((l) => l.qty > 0);
 }
 
-export const linesTotal = (lines: Line[]) =>
-  lines.reduce((a, l) => a + unitPrice(l.flavorId, l.size, l.toppings) * l.qty, 0);
-
+export const linesTotal = (lines: Line[]) => lines.reduce((a, l) => a + priceOf(l.flavorId) * l.qty, 0);
 export const linesJars = (lines: Line[]) => lines.reduce((a, l) => a + l.qty, 0);
+export const qtyInLines = (lines: Line[], flavorId: string) =>
+  lines.filter((l) => l.flavorId === flavorId).reduce((a, l) => a + l.qty, 0);
 
-export const sizeLabel = (id: SizeId) => SIZES.find((s) => s.id === id)?.label ?? id;
 export const sweetLabel = (id: SweetId) => SWEETNESS.find((s) => s.id === id)?.label ?? id;
-export const toppingName = (id: string) => TOPPINGS.find((t) => t.id === id)?.name ?? id;
-
-/** Small meta line: "Regular · Standard · Extra Ganache, Choco Chips" */
-export function lineMeta(size: SizeId, sweetness: SweetId, toppingNames: string[]): string {
-  const parts = [sizeLabel(size), sweetLabel(sweetness)];
-  if (toppingNames.length) parts.push(toppingNames.join(', '));
-  return parts.join(' · ');
-}
 
 export function normalizePhone(p: string): string {
   let d = p.replace(/\D/g, '').replace(/^0+/, '');

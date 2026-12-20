@@ -1,129 +1,92 @@
 // ─────────────────────────────────────────────────────────────
-// The 3 flavors. Swap names, prices, colors and images here and
-// both the menu page and the POS update automatically.
+// The flavors. `id` must match the products table in supabase/schema.sql.
+// Images: public/jars/*.webp (transparent). Empty string = built-in SVG jar.
 // ─────────────────────────────────────────────────────────────
 
-export type GarnishKind = 'nib' | 'shard' | 'cookie' | 'caramel' | 'berry' | 'leaf';
+export type GarnishKind = 'shard' | 'crumb' | 'cream' | 'snow';
 
 export interface GarnishSpec {
   kind: GarnishKind;
-  x: number; // % of stage width
-  y: number; // % of stage height
-  size: number; // px (desktop); scaled down on mobile in CSS
-  depth: number; // parallax strength in px
+  layer: 'back' | 'front'; // back = behind the text and jar, front = in front of the jar
+  x: number; // % of the hero, desktop
+  y: number;
+  mx: number; // % of the hero, mobile
+  my: number;
+  size: number; // px
+  depth: number; // pointer-parallax strength in px
   rot: number; // deg
   delay: number; // s, bobbing offset
+  blur?: number; // px, static depth-of-field for pieces close to the camera
+  o?: number; // resting opacity
   c: string;
   c2: string;
 }
 
 export interface Flavor {
-  id: 'choco' | 'biscoff' | 'berry';
+  id: 'chocolate' | 'redvelvet';
   no: string;
   name: string;
   watermark: string;
-  category: 'CHOCOLATE' | 'CARAMEL' | 'FRUITY';
   tagline: string;
   description: string;
   tags: string[];
-  price: number; // base price, Regular jar
-  initialStock: number; // jars available at the start of the day
+  price: number; // fallback only: the database price wins once loaded
   theme: { bg: string; fg: string; accent: string; onAccent: string };
-  // DROP IN: put a transparent PNG/WebP in /public/jars and set the path,
-  // e.g. '/jars/choco.png'. Empty string = the built-in SVG jar is used.
   image: string;
-  art: {
-    layers: string[]; // top → bottom
-    lid: string;
-    top: 'nibs' | 'crumble' | 'berry';
-  };
+  art: { layers: string[]; lid: string; top: 'nibs' | 'crumble' | 'berry' };
   garnish: GarnishSpec[];
 }
 
 export const FLAVORS: Flavor[] = [
   {
-    id: 'choco',
+    id: 'chocolate',
     no: '01',
-    name: 'Belgian Dark Choco',
-    watermark: 'CHOCO',
-    category: 'CHOCOLATE',
-    tagline: 'RICH, DARK, UNAPOLOGETIC.',
-    description:
-      'Layers of 70% dark chocolate ganache, moist fudge sponge, and toasted cocoa nibs sealed in a chilled glass jar.',
-    tags: ['70% DARK', 'FUDGE SPONGE', 'COCOA NIBS'],
-    price: 180,
-    initialStock: 40,
-    theme: { bg: '#26140D', fg: '#F4EFEA', accent: '#E6B88A', onAccent: '#26140D' },
-    image: '',
-    art: {
-      layers: ['#3B2012', '#1F0F09', '#5A3420', '#1F0F09', '#4A2A19'],
-      lid: '#E6B88A',
-      top: 'nibs',
-    },
+    name: 'Chocolate',
+    watermark: 'CHOCOLATE',
+    tagline: 'RICH & CREAMY.',
+    description: 'Chocolate sponge layered with creamy filling and a crumble top, tied up with a ribbon.',
+    tags: ['CHOCOLATE SPONGE', 'CREAMY', 'CRUMBLE'],
+    price: 90,
+    theme: { bg: '#2A170E', fg: '#F6EFE6', accent: '#E9C38F', onAccent: '#2A170E' },
+    image: '/jars/chocolate.webp',
+    art: { layers: ['#3B2012', '#C9935A', '#2A140B', '#C9935A', '#4A2A19'], lid: '#E9C38F', top: 'crumble' },
     garnish: [
-      { kind: 'nib', x: 14, y: 30, size: 46, depth: 30, rot: -18, delay: 0, c: '#4A2A19', c2: '#8A5A3A' },
-      { kind: 'shard', x: 80, y: 20, size: 54, depth: 46, rot: 24, delay: 0.8, c: '#1F0F09', c2: '#8A5A3A' },
-      { kind: 'nib', x: 76, y: 66, size: 34, depth: 22, rot: 40, delay: 1.5, c: '#5A3420', c2: '#E6B88A' },
-      { kind: 'shard', x: 10, y: 72, size: 62, depth: 60, rot: -30, delay: 2.1, c: '#38200F', c2: '#8A5A3A' },
+      { kind: 'crumb', layer: 'back', x: 21, y: 75, mx: 70, my: 31, size: 58, depth: 14, rot: 20, delay: 0.2, o: 0.9, c: '#C98B3C', c2: '#7A4A18' },
+      { kind: 'shard', layer: 'back', x: 33, y: 24, mx: 86, my: 20, size: 40, depth: 10, rot: -25, delay: 1.1, o: 0.7, c: '#1F0F09', c2: '#8A5A3A' },
+      { kind: 'snow', layer: 'back', x: 60, y: 14, mx: 14, my: 24, size: 30, depth: 8, rot: 0, delay: 0.6, o: 0.45, c: '#F6EFE6', c2: '#F6EFE6' },
+      { kind: 'shard', layer: 'front', x: 43, y: 30, mx: 9, my: 48, size: 78, depth: 36, rot: -20, delay: 0, blur: 2, c: '#2A140B', c2: '#8A5A3A' },
+      { kind: 'crumb', layer: 'front', x: 67, y: 68, mx: 88, my: 58, size: 64, depth: 30, rot: 35, delay: 1.4, c: '#C98B3C', c2: '#7A4A18' },
+      { kind: 'cream', layer: 'front', x: 41, y: 79, mx: 12, my: 80, size: 70, depth: 44, rot: -10, delay: 2.1, blur: 3, c: '#F6E9D2', c2: '#FFFFFF' },
     ],
   },
   {
-    id: 'biscoff',
+    id: 'redvelvet',
     no: '02',
-    name: 'Lotus Biscoff Crunch',
-    watermark: 'BISCOFF',
-    category: 'CARAMEL',
-    tagline: 'SPICED CARAMEL IN EVERY SPOON.',
-    description:
-      'Whipped mascarpone cream layered with caramelized biscuit butter, brown sugar sponge, and crushed Biscoff crumble.',
-    tags: ['CARAMELIZED', 'MASCARPONE', 'CRUMBLE'],
-    price: 210,
-    initialStock: 40,
-    theme: { bg: '#4A2E14', fg: '#FFF7ED', accent: '#F3C48A', onAccent: '#2E1B08' },
-    image: '',
-    art: {
-      layers: ['#E9D3B0', '#B8772E', '#F6E6CB', '#8A5A24', '#E9D3B0'],
-      lid: '#F3C48A',
-      top: 'crumble',
-    },
+    name: 'Red Velvet',
+    watermark: 'VELVET',
+    tagline: 'SOFT & DREAMY.',
+    description: 'Soft red sponge layered with white cream and red velvet crumbs, tied up with a ribbon.',
+    tags: ['RED SPONGE', 'WHITE CREAM', 'VELVET CRUMBS'],
+    price: 90,
+    theme: { bg: '#5B0F1A', fg: '#FFF1EE', accent: '#FF7B7B', onAccent: '#2A0508' },
+    image: '/jars/redvelvet.webp',
+    art: { layers: ['#FFF4EE', '#A5101E', '#FFF4EE', '#A5101E', '#FFF4EE'], lid: '#FF7B7B', top: 'crumble' },
     garnish: [
-      { kind: 'cookie', x: 12, y: 26, size: 52, depth: 34, rot: -14, delay: 0.2, c: '#C98B3C', c2: '#7A4A18' },
-      { kind: 'caramel', x: 82, y: 24, size: 40, depth: 48, rot: 18, delay: 1, c: '#E3A04A', c2: '#FFF7ED' },
-      { kind: 'cookie', x: 78, y: 70, size: 36, depth: 20, rot: 32, delay: 1.7, c: '#D9A057', c2: '#7A4A18' },
-      { kind: 'caramel', x: 9, y: 70, size: 56, depth: 62, rot: -24, delay: 2.4, c: '#B8772E', c2: '#FFF7ED' },
-    ],
-  },
-  {
-    id: 'berry',
-    no: '03',
-    name: 'Strawberry Shortcake',
-    watermark: 'BERRY',
-    category: 'FRUITY',
-    tagline: 'FRESH, LIGHT, LAYERED.',
-    description:
-      'Slow-cooked strawberry compote folded into vanilla bean chantilly and airy chiffon sponge.',
-    tags: ['REAL BERRY', 'CHANTILLY', 'CHIFFON'],
-    price: 190,
-    initialStock: 40,
-    theme: { bg: '#5C1D2E', fg: '#FDEBEE', accent: '#E84A69', onAccent: '#2A0A14' },
-    image: '',
-    art: {
-      layers: ['#FBEFE6', '#D6395A', '#FFF8EE', '#E8607C', '#F8E4C9'],
-      lid: '#E84A69',
-      top: 'berry',
-    },
-    garnish: [
-      { kind: 'berry', x: 13, y: 28, size: 50, depth: 32, rot: -16, delay: 0, c: '#E84A69', c2: '#FDEBEE' },
-      { kind: 'leaf', x: 82, y: 22, size: 44, depth: 50, rot: 30, delay: 0.9, c: '#7FA86B', c2: '#3E6A34' },
-      { kind: 'berry', x: 79, y: 68, size: 34, depth: 22, rot: 28, delay: 1.6, c: '#D6395A', c2: '#FDEBEE' },
-      { kind: 'leaf', x: 9, y: 72, size: 60, depth: 60, rot: -34, delay: 2.2, c: '#6C9A5A', c2: '#3E6A34' },
+      { kind: 'crumb', layer: 'back', x: 21, y: 75, mx: 70, my: 31, size: 58, depth: 14, rot: -15, delay: 0.2, o: 0.9, c: '#B3121F', c2: '#7A0A14' },
+      { kind: 'cream', layer: 'back', x: 33, y: 24, mx: 86, my: 20, size: 44, depth: 10, rot: 12, delay: 1.1, o: 0.7, c: '#FFF1EE', c2: '#FFFFFF' },
+      { kind: 'snow', layer: 'back', x: 60, y: 14, mx: 14, my: 24, size: 30, depth: 8, rot: 0, delay: 0.6, o: 0.45, c: '#FFF1EE', c2: '#FFF1EE' },
+      { kind: 'crumb', layer: 'front', x: 43, y: 30, mx: 9, my: 48, size: 76, depth: 36, rot: 25, delay: 0, blur: 2, c: '#C2182A', c2: '#7A0A14' },
+      { kind: 'crumb', layer: 'front', x: 67, y: 68, mx: 88, my: 58, size: 60, depth: 30, rot: -35, delay: 1.4, c: '#A5101E', c2: '#7A0A14' },
+      { kind: 'cream', layer: 'front', x: 41, y: 79, mx: 12, my: 80, size: 70, depth: 44, rot: 8, delay: 2.1, blur: 3, c: '#FFF1EE', c2: '#FFFFFF' },
     ],
   },
 ];
 
+// Kept in the UI but unavailable for now. Set `available: true` to turn one on
+// (note: the database prices only the jar itself, see README before enabling).
 export const SIZES = [
-  { id: 'regular', label: 'Regular', detail: '200ml', add: 0 },
-  { id: 'large', label: 'Large', detail: '350ml', add: 80 },
+  { id: 'regular', label: 'Regular', detail: '200ml', add: 0, available: true },
+  { id: 'large', label: 'Large', detail: '350ml', add: 80, available: false },
 ] as const;
 
 export const SWEETNESS = [
@@ -133,10 +96,8 @@ export const SWEETNESS = [
 ] as const;
 
 export const TOPPINGS = [
-  { id: 'ganache', name: 'Extra Ganache', price: 30 },
-  { id: 'chips', name: 'Choco Chips', price: 25 },
-  { id: 'nuts', name: 'Roasted Nuts', price: 35 },
-  { id: 'spoon', name: 'Gold Spoon Pack', price: 15 },
+  { id: 'ganache', name: 'Extra Ganache', price: 30, available: false },
+  { id: 'chips', name: 'Choco Chips', price: 25, available: false },
+  { id: 'nuts', name: 'Roasted Nuts', price: 35, available: false },
+  { id: 'spoon', name: 'Gold Spoon Pack', price: 15, available: false },
 ] as const;
-
-export const CATEGORIES = ['ALL', 'CHOCOLATE', 'CARAMEL', 'FRUITY'] as const;

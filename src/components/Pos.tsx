@@ -1,35 +1,39 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { BRAND, UPI, WHATSAPP } from '../config';
-import { FLAVORS, SIZES, SWEETNESS, TOPPINGS } from '../data/flavors';
+import { FLAVORS, SWEETNESS } from '../data/flavors';
 import type { Flavor } from '../data/flavors';
-import type { Draft, Line, Order, SizeId, SweetId } from '../types';
+import type { Draft, Line, Order, SweetId } from '../types';
+import { draftStore, emptyDraft, newClientId } from '../lib/store';
+import { useMem } from '../lib/mem';
+import { Link } from '../lib/router';
+import { signOut } from '../lib/auth';
 import {
-  draftStore,
-  emptyDraft,
-  ledgerStore,
-  markWaSent,
-  placeOrder,
-  resetEverything,
-  setOrderStatus,
-  setStock,
-  stockLeft,
-  useStore,
-} from '../lib/store';
+  markWaSentRemote,
+  ordersStore,
+  placeOrderRemote,
+  productsStore,
+  refreshOrders,
+  refreshProducts,
+  setStatusRemote,
+  setStockRemote,
+  startLive,
+  stopLive,
+} from '../lib/data';
 import {
   addLine,
   changeQty,
   dayKey,
   flavorById,
   fmt,
-  lineMeta,
   linesJars,
   linesTotal,
   makeLine,
   normalizePhone,
+  priceOf,
+  stockOf,
+  sweetLabel,
   timeStr,
-  toppingName,
-  unitPrice,
   waLink,
 } from '../lib/pricing';
 import { Check, ConfirmButton, Segmented, Sheet, Stepper, Toast, useMedia, useToast } from './ui';
@@ -52,34 +56,68 @@ const todays = (orders: Order[]) => {
   return orders.filter((o) => dayKey(o.createdAt) === k);
 };
 
-const itemsText = (o: Order) =>
-  o.items
-    .map((i) => `${i.qty}× ${i.name}${i.size === 'large' ? ' (Large)' : ''}`)
-    .join(', ');
+const itemsText = (o: Order) => o.items.map((i) => `${i.qty}× ${i.name}`).join(', ');
+const itemMeta = (sw: SweetId) => (sw === 'standard' ? '' : `${sweetLabel(sw)} sweetness`);
+
+/** Jars still available to put on the ticket: database stock minus what is already on it. */
+const leftFor = (flavorId: string, lines: Line[]) => {
+  const s = stockOf(flavorId);
+  const inTicket = lines.filter((l) => l.flavorId === flavorId).reduce((a, l) => a + l.qty, 0);
+  return s === null ? 99 - inTicket : s - inTicket;
+};
+
+function useConn() {
+  const o = useMem(ordersStore);
+  const p = useMem(productsStore);
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEffect(() => {
+    const a = () => setOnline(true);
+    const b = () => setOnline(false);
+    window.addEventListener('online', a);
+    window.addEventListener('offline', b);
+    return () => {
+      window.removeEventListener('online', a);
+      window.removeEventListener('offline', b);
+    };
+  }, []);
+  if (!online) return { ok: false, label: 'Offline' };
+  if (o.error || p.error) return { ok: false, label: 'Sync problem' };
+  if (!o.loaded) return { ok: false, label: 'Connecting…' };
+  return { ok: true, label: 'Live' };
+}
 
 /* ═════════════════ SHELL ═════════════════ */
 export default function PosShell({ tab }: { tab: 'counter' | 'collect' }) {
-  const ledger = useStore(ledgerStore);
+  const ledger = useMem(ordersStore);
+  useMem(productsStore);
+  const conn = useConn();
   const [summary, setSummary] = useState(false);
-  const day = todays(ledger.orders).filter((o) => o.status !== 'void');
+  useEffect(() => {
+    startLive(true);
+    return stopLive;
+  }, []);
+  const day = todays(ledger.list).filter((o) => o.status !== 'void');
   const revenue = day.reduce((a, o) => a + o.total, 0);
   const jars = day.reduce((a, o) => a + o.jars, 0);
-  const open = ledger.orders.filter((o) => o.status === 'open').length;
+  const open = ledger.list.filter((o) => o.status === 'open').length;
 
   return (
     <div className="pos">
       <header className="pos-head">
         <div className="pos-brand">
-          <a href="#pos" className="brand">{BRAND.name}</a>
+          <Link to="/pos" className="brand">{BRAND.name}</Link>
           <span className="micro">POS</span>
         </div>
         <nav className="pos-tabs" aria-label="POS screens">
-          <a href="#pos" aria-current={tab === 'counter' ? 'page' : undefined}>Counter</a>
-          <a href="#collect" aria-current={tab === 'collect' ? 'page' : undefined}>
+          <Link to="/pos" aria-current={tab === 'counter' ? 'page' : undefined}>Counter</Link>
+          <Link to="/collect" aria-current={tab === 'collect' ? 'page' : undefined}>
             Collect{open > 0 && <b className="num badge">{open}</b>}
-          </a>
+          </Link>
         </nav>
-        <a className="pill-btn" href="#home">Menu</a>
+        <span className="conn" data-ok={conn.ok} role="status">
+          <i aria-hidden="true" />
+          {conn.label}
+        </span>
       </header>
 
       <button type="button" className="strip" onClick={() => setSummary(true)} aria-label="Open today's summary">
@@ -101,65 +139,60 @@ export default function PosShell({ tab }: { tab: 'counter' | 'collect' }) {
 
 /* ═════════════════ COUNTER ═════════════════ */
 function Counter() {
-  const ledger = useStore(ledgerStore);
-  const draft = useStore(draftStore);
-  const [sizes, setSizes] = useState<Record<string, SizeId>>({});
+  const draft = useMem(draftStore);
+  useMem(productsStore);
+  const ledger = useMem(ordersStore);
   const [sweet, setSweet] = useState<SweetId>('standard');
-  const [tops, setTops] = useState<string[]>([]);
   const [ticketOpen, setTicketOpen] = useState(false);
   const [done, setDone] = useState<Order | null>(null);
   const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
   const [toast, showToast] = useToast();
   const mobile = useMedia('(max-width: 899px)');
 
   const total = linesTotal(draft.lines);
   const jars = linesJars(draft.lines);
-  const setDraft = (p: Partial<Draft>) => draftStore.set((d) => ({ ...d, ...p }));
+  // any edit to the ticket starts a new idempotency key; a retry of the same ticket reuses it
+  const setDraft = (p: Partial<Draft>) => draftStore.set((d) => ({ ...d, ...p, clientId: '' }));
   const qtyOf = (id: string) => draft.lines.filter((l) => l.flavorId === id).reduce((a, l) => a + l.qty, 0);
-  const armedCount = tops.length + (sweet !== 'standard' ? 1 : 0);
+  const nextNo = Math.max(100, ...ledger.list.map((o) => o.no)) + 1;
 
   const add = (f: Flavor) => {
-    const left = stockLeft(ledger, f.id) - qtyOf(f.id);
-    if (left <= 0) {
+    if (leftFor(f.id, draft.lines) <= 0) {
       showToast(`${f.name} is out of stock`);
       return;
     }
-    const line = makeLine(f.id, sizes[f.id] ?? 'regular', sweet, tops, 1);
-    draftStore.set((d) => ({ ...d, lines: addLine(d.lines, line) }));
+    draftStore.set((d) => ({ ...d, lines: addLine(d.lines, makeLine(f.id, sweet, 1)), clientId: '' }));
     setSweet('standard');
-    setTops([]);
     setErr('');
     navigator.vibrate?.(8);
   };
 
-  const complete = () => {
-    const r = placeOrder(draft);
+  const complete = async () => {
+    if (busy) return;
+    setBusy(true);
+    setErr('');
+    const id = draft.clientId || newClientId();
+    if (!draft.clientId) draftStore.set((d) => ({ ...d, clientId: id }));
+    const r = await placeOrderRemote({ ...draft, clientId: id });
+    setBusy(false);
     if (!r.ok) {
       setErr(r.error);
       return;
     }
     draftStore.set(emptyDraft(draft.method));
-    setErr('');
     setTicketOpen(false);
     setDone(r.order);
   };
 
   const ticket = (
-    <Ticket
-      draft={draft}
-      total={total}
-      jars={jars}
-      err={err}
-      nextNo={ledger.nextNo}
-      onChange={setDraft}
-      onComplete={complete}
-    />
+    <Ticket draft={draft} total={total} jars={jars} err={err} busy={busy} nextNo={nextNo} onChange={setDraft} onComplete={complete} />
   );
 
   return (
     <main className="counter">
       <section className="tiles-col" aria-label="Flavors">
-        <div className="mods" aria-label="Quick modifiers for the next jar">
+        <div className="mods" aria-label="Sweetness for the next jar">
           <div className="mods-row">
             <span className="micro">NEXT JAR</span>
             <Segmented<SweetId>
@@ -169,35 +202,17 @@ function Counter() {
               onChange={setSweet}
               options={SWEETNESS.map((s) => ({ value: s.id, label: s.label }))}
             />
-            {armedCount > 0 && (
-              <button type="button" className="link" onClick={() => { setSweet('standard'); setTops([]); }}>
+            {sweet !== 'standard' && (
+              <button type="button" className="link" onClick={() => setSweet('standard')}>
                 Clear
               </button>
             )}
-          </div>
-          <div className="mods-tops">
-            {TOPPINGS.map((t) => {
-              const on = tops.includes(t.id);
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  className="pill-btn"
-                  data-on={on}
-                  aria-pressed={on}
-                  onClick={() => setTops((p) => (on ? p.filter((x) => x !== t.id) : [...p, t.id]))}
-                >
-                  {t.name} <span className="num">+{fmt(t.price)}</span>
-                </button>
-              );
-            })}
           </div>
         </div>
 
         <div className="tiles">
           {FLAVORS.map((f) => {
-            const left = stockLeft(ledger, f.id) - qtyOf(f.id);
-            const size = sizes[f.id] ?? 'regular';
+            const left = leftFor(f.id, draft.lines);
             const inTicket = qtyOf(f.id);
             return (
               <article key={f.id} className="tile" style={flavorVars(f)} data-out={left <= 0}>
@@ -207,20 +222,15 @@ function Counter() {
                     <span className="num tile-no">{f.no}</span>
                     <span className="serif tile-name">{f.name}</span>
                     <span className="tile-meta">
-                      <b className="num">{fmt(unitPrice(f.id, size, tops))}</b>
-                      <i className="num" data-low={left > 0 && left <= 5}>{left <= 0 ? 'SOLD OUT' : `${left} left`}</i>
+                      <b className="num">{fmt(priceOf(f.id))}</b>
+                      <i className="num" data-low={left > 0 && left <= 5}>
+                        {left <= 0 ? 'SOLD OUT' : stockOf(f.id) === null ? '' : `${left} left`}
+                      </i>
                     </span>
                   </span>
                   {inTicket > 0 && <span className="num tile-qty">{inTicket}</span>}
                   <span className="tile-plus" aria-hidden="true">{left <= 0 ? '' : '+'}</span>
                 </button>
-                <Segmented<SizeId>
-                  small
-                  label={`${f.name} size`}
-                  value={size}
-                  onChange={(v) => setSizes((p) => ({ ...p, [f.id]: v }))}
-                  options={SIZES.map((s) => ({ value: s.id, label: s.id === 'regular' ? 'Regular' : `Large +${s.add}` }))}
-                />
               </article>
             );
           })}
@@ -236,7 +246,7 @@ function Counter() {
             <strong className="num">{fmt(total)}</strong>
             <span className="mbar-go">VIEW TICKET ›</span>
           </button>
-          <Sheet open={ticketOpen} onClose={() => setTicketOpen(false)} title={`Ticket #${ledger.nextNo}`} className="sheet-dark sheet-tall">
+          <Sheet open={ticketOpen} onClose={() => setTicketOpen(false)} title={`Ticket #${nextNo}`} className="sheet-dark sheet-tall">
             {ticket}
           </Sheet>
         </>
@@ -257,6 +267,7 @@ function Ticket({
   total,
   jars,
   err,
+  busy,
   nextNo,
   onChange,
   onComplete,
@@ -265,6 +276,7 @@ function Ticket({
   total: number;
   jars: number;
   err: string;
+  busy: boolean;
   nextNo: number;
   onChange: (p: Partial<Draft>) => void;
   onComplete: () => void;
@@ -274,7 +286,7 @@ function Ticket({
   const cashShort = draft.method === 'Cash' && change < 0;
   const upiBlocked = draft.method === 'UPI' && !draft.upiOk;
   const phoneBad = draft.phone.trim() !== '' && !normalizePhone(draft.phone);
-  const blocked = !draft.lines.length || cashShort || upiBlocked;
+  const blocked = !draft.lines.length || cashShort || upiBlocked || busy;
 
   return (
     <div className="ticket-in">
@@ -293,16 +305,16 @@ function Ticket({
               <li key={l.key}>
                 <div className="tl-main">
                   <b className="serif">{f.name}</b>
-                  <small>{lineMeta(l.size, l.sweetness, l.toppings.map(toppingName))}</small>
+                  <small>{itemMeta(l.sweetness)}</small>
                 </div>
                 <Stepper
                   label={`${f.name} quantity`}
                   value={l.qty}
                   min={0}
-                  max={Math.max(l.qty, stockLeft(ledgerStore.get(), l.flavorId))}
+                  max={l.qty + Math.max(0, leftFor(l.flavorId, draft.lines))}
                   onChange={(n) => onChange({ lines: changeQty(draft.lines, l.key, n - l.qty) })}
                 />
-                <span className="num lt">{fmt(unitPrice(l.flavorId, l.size, l.toppings) * l.qty)}</span>
+                <span className="num lt">{fmt(priceOf(l.flavorId) * l.qty)}</span>
               </li>
             );
           })}
@@ -328,6 +340,7 @@ function Ticket({
             value={draft.phone}
             inputMode="tel"
             autoComplete="off"
+            maxLength={20}
             placeholder="Optional · 10 digits"
             aria-invalid={phoneBad}
             onChange={(e) => onChange({ phone: e.target.value })}
@@ -363,7 +376,8 @@ function Ticket({
                 inputMode="numeric"
                 aria-label="Cash received"
                 placeholder="Other"
-                value={draft.cash !== null && ![200, 500].includes(draft.cash) ? draft.cash : ''}
+                maxLength={6}
+                value={draft.cash !== null ? String(draft.cash) : ''}
                 onChange={(e) => {
                   const n = parseInt(e.target.value.replace(/\D/g, ''), 10);
                   onChange({ cash: Number.isFinite(n) ? n : null });
@@ -402,9 +416,9 @@ function Ticket({
         <strong className="num">{fmt(total)}</strong>
       </div>
       <button type="button" className="btn btn-primary btn-lg" disabled={blocked} onClick={onComplete}>
-        COMPLETE &amp; LOG SALE
+        {busy ? 'SAVING…' : 'COMPLETE & LOG SALE'}
       </button>
-      {draft.lines.length > 0 && (
+      {draft.lines.length > 0 && !busy && (
         <button type="button" className="link center" onClick={() => onChange({ lines: [] })}>
           Clear ticket
         </button>
@@ -431,7 +445,7 @@ function Done({ order, onNew }: { order: Order; onNew: () => void }) {
           href={link}
           target="_blank"
           rel="noopener noreferrer"
-          onClick={() => markWaSent(order.no)}
+          onClick={() => void markWaSentRemote(order.no)}
         >
           Send on WhatsApp
         </a>
@@ -447,10 +461,15 @@ function Done({ order, onNew }: { order: Order; onNew: () => void }) {
 
 /* ═════════════════ COLLECT ═════════════════ */
 function Collect() {
-  const ledger = useStore(ledgerStore);
+  const ledger = useMem(ordersStore);
   const now = useNow(20000);
-  const open = ledger.orders.filter((o) => o.status === 'open').sort((a, b) => a.createdAt - b.createdAt);
-  const done = todays(ledger.orders)
+  const [toast, showToast] = useToast();
+  const setStatus = async (no: number, st: Order['status']) => {
+    const e = await setStatusRemote(no, st);
+    if (e) showToast(e);
+  };
+  const open = ledger.list.filter((o) => o.status === 'open').sort((a, b) => a.createdAt - b.createdAt);
+  const done = todays(ledger.list)
     .filter((o) => o.status === 'collected')
     .sort((a, b) => (b.collectedAt ?? 0) - (a.collectedAt ?? 0))
     .slice(0, 8);
@@ -494,14 +513,14 @@ function Collect() {
                       <b className="num">{i.qty}×</b>
                       <span>
                         {i.name}
-                        <small>{lineMeta(i.size, i.sweetness, i.toppings)}</small>
+                        <small>{itemMeta(i.sweetness)}</small>
                       </span>
                     </li>
                   ))}
                 </ul>
                 <div className="ocard-foot">
                   <span className="num">{fmt(o.total)} · {o.method}</span>
-                  <button type="button" className="btn btn-primary" onClick={() => setOrderStatus(o.no, 'collected')}>
+                  <button type="button" className="btn btn-primary" onClick={() => void setStatus(o.no, 'collected')}>
                     HAND OVER · DONE
                   </button>
                 </div>
@@ -520,12 +539,13 @@ function Collect() {
                 <b className="num">#{o.no}</b>
                 <span>{o.name || 'Guest'} · {itemsText(o)}</span>
                 <span className="num">{o.collectedAt ? timeStr(o.collectedAt) : ''}</span>
-                <button type="button" className="link" onClick={() => setOrderStatus(o.no, 'open')}>Undo</button>
+                <button type="button" className="link" onClick={() => void setStatus(o.no, 'open')}>Undo</button>
               </li>
             ))}
           </ul>
         </section>
       )}
+      <Toast msg={toast} style={{ bottom: 24 }} />
     </main>
   );
 }
@@ -568,8 +588,11 @@ function exportCsv(orders: Order[]) {
 }
 
 function Summary() {
-  const ledger = useStore(ledgerStore);
-  const all = todays(ledger.orders).sort((a, b) => b.createdAt - a.createdAt);
+  const ledger = useMem(ordersStore);
+  useMem(productsStore);
+  const [msg, setMsg] = useState('');
+  const run = async (p: Promise<string>) => setMsg(await p);
+  const all = todays(ledger.list).sort((a, b) => b.createdAt - a.createdAt);
   const live = all.filter((o) => o.status !== 'void');
   const revenue = live.reduce((a, o) => a + o.total, 0);
   const jars = live.reduce((a, o) => a + o.jars, 0);
@@ -595,6 +618,7 @@ function Summary() {
 
   return (
     <div className="summary">
+      {(msg || ledger.error) && <p className="warn" role="alert">{msg || ledger.error}</p>}
       <div className="kpis">
         <div><span className="micro">REVENUE</span><b className="num">{fmt(revenue)}</b></div>
         <div><span className="micro">JARS SOLD</span><b className="num">{jars}</b></div>
@@ -631,8 +655,8 @@ function Summary() {
           {FLAVORS.map((f) => (
             <li key={f.id}>
               <span>{f.name}</span>
-              <Stepper label={`${f.name} stock`} min={0} max={999} value={stockLeft(ledger, f.id)} onChange={(n) => setStock(f.id, n)} />
-              <button type="button" className="link" onClick={() => setStock(f.id, 0)}>Sold out</button>
+              <Stepper label={`${f.name} stock`} min={0} max={999} value={stockOf(f.id) ?? 0} onChange={(n) => void run(setStockRemote(f.id, n))} />
+              <button type="button" className="link" onClick={() => void run(setStockRemote(f.id, 0))}>Sold out</button>
             </li>
           ))}
         </ul>
@@ -641,7 +665,7 @@ function Summary() {
       <section>
         <div className="sec-row">
           <span className="micro">RECENT ORDERS</span>
-          <ConfirmButton disabled={!last} onConfirm={() => last && setOrderStatus(last.no, 'void')} confirmLabel="Tap again to void">
+          <ConfirmButton disabled={!last} onConfirm={() => last && void run(setStatusRemote(last.no, 'void'))} confirmLabel="Tap again to void">
             Void last order
           </ConfirmButton>
         </div>
@@ -661,12 +685,12 @@ function Summary() {
                   <span className="num">{fmt(o.total)}</span>
                   <div className="row-actions">
                     {link && o.status !== 'void' && (
-                      <a className="link" href={link} target="_blank" rel="noopener noreferrer" onClick={() => markWaSent(o.no)}>WhatsApp</a>
+                      <a className="link" href={link} target="_blank" rel="noopener noreferrer" onClick={() => void markWaSentRemote(o.no)}>WhatsApp</a>
                     )}
                     {o.status === 'void' ? (
-                      <button type="button" className="link" onClick={() => setOrderStatus(o.no, 'open')}>Restore</button>
+                      <button type="button" className="link" onClick={() => void run(setStatusRemote(o.no, 'open'))}>Restore</button>
                     ) : (
-                      <ConfirmButton className="link-danger" confirmLabel="Void?" onConfirm={() => setOrderStatus(o.no, 'void')}>
+                      <ConfirmButton className="link-danger" confirmLabel="Void?" onConfirm={() => void run(setStatusRemote(o.no, 'void'))}>
                         Void
                       </ConfirmButton>
                     )}
@@ -685,9 +709,12 @@ function Summary() {
         <button type="button" className="btn btn-ghost" disabled={!all.length} onClick={copyCsv}>
           {copied ? 'Copied' : 'Copy CSV'}
         </button>
-        <ConfirmButton onConfirm={resetEverything} confirmLabel="Tap again: erase all data">
-          Reset all data
-        </ConfirmButton>
+        <button type="button" className="btn btn-ghost" onClick={() => void Promise.all([refreshOrders(), refreshProducts()])}>
+          Refresh
+        </button>
+        <button type="button" className="btn btn-ghost" onClick={() => void signOut()}>
+          Sign out
+        </button>
       </div>
     </div>
   );

@@ -1,26 +1,44 @@
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import MenuPage from './components/MenuPage';
 import PosShell from './components/Pos';
+import Login from './components/Login';
+import { initAuth, authStore } from './lib/auth';
+import { navigate, usePath } from './lib/router';
+import { useMem } from './lib/mem';
+import { BRAND } from './config';
 import './styles.css';
 
-function useRoute() {
-  const [h, setH] = useState(() => window.location.hash);
+document.title = `${BRAND.name} · Jar Cakes`;
+
+initAuth();
+
+function Guarded({ tab }: { tab: 'counter' | 'collect' }) {
+  const { status } = useMem(authStore);
   useEffect(() => {
-    const f = () => setH(window.location.hash);
-    window.addEventListener('hashchange', f);
-    return () => window.removeEventListener('hashchange', f);
-  }, []);
-  return h.replace(/^#\/?/, '') || 'home';
+    if (status === 'out') navigate('/', true);
+  }, [status]);
+  if (status !== 'in') return <p className="gate">Checking sign-in…</p>;
+  return <PosShell tab={tab} />;
+}
+
+function LoginRoute() {
+  const { status } = useMem(authStore);
+  useEffect(() => {
+    if (status === 'in') navigate('/pos', true);
+  }, [status]);
+  if (status === 'in') return null;
+  return <Login />;
 }
 
 function App() {
-  const route = useRoute();
+  const path = usePath();
   useEffect(() => {
     window.scrollTo(0, 0);
-  }, [route]);
-  if (route.startsWith('pos')) return <PosShell tab="counter" />;
-  if (route.startsWith('collect')) return <PosShell tab="collect" />;
+  }, [path]);
+  if (path === '/pos') return <Guarded tab="counter" />;
+  if (path === '/collect') return <Guarded tab="collect" />;
+  if (path === '/login') return <LoginRoute />;
   return <MenuPage />;
 }
 

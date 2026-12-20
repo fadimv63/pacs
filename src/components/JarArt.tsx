@@ -102,13 +102,6 @@ export function JarArt({ f }: { f: Flavor }) {
 export function GarnishShape({ g }: { g: GarnishSpec }) {
   const { kind, c, c2 } = g;
   switch (kind) {
-    case 'nib':
-      return (
-        <svg viewBox="0 0 40 40" aria-hidden="true">
-          <path d="M5 23 14 7l17 4 5 16-15 9Z" fill={c} />
-          <path d="M14 7l7 14 15 6" stroke={c2} strokeWidth="1.5" fill="none" opacity=".6" />
-        </svg>
-      );
     case 'shard':
       return (
         <svg viewBox="0 0 40 40" aria-hidden="true">
@@ -116,38 +109,30 @@ export function GarnishShape({ g }: { g: GarnishSpec }) {
           <path d="M22 4 18 28" stroke={c2} strokeWidth="1.5" opacity=".5" />
         </svg>
       );
-    case 'cookie':
+    case 'crumb':
       return (
         <svg viewBox="0 0 40 40" aria-hidden="true">
-          <rect x="5" y="9" width="30" height="22" rx="5" fill={c} />
-          <path d="M5 14h30M5 26h30" stroke={c2} strokeWidth="1" opacity=".35" />
-          {[[12, 20], [20, 18], [27, 22], [16, 24]].map(([x, y], i) => (
+          <path d="M7 22c-2-8 5-15 13-14 9 0 14 7 11 15-3 8-12 11-19 7-3-2-4-5-5-8Z" fill={c} />
+          {[[15, 17], [24, 15], [20, 25], [27, 24], [13, 25]].map(([x, y], i) => (
             <circle key={i} cx={x} cy={y} r="1.5" fill={c2} opacity=".7" />
           ))}
         </svg>
       );
-    case 'caramel':
+    case 'cream':
       return (
         <svg viewBox="0 0 40 40" aria-hidden="true">
-          <rect x="8" y="8" width="24" height="24" rx="4" fill={c} transform="rotate(12 20 20)" opacity=".95" />
-          <path d="M11 13 22 10l7 3" stroke={c2} strokeWidth="1.6" opacity=".45" fill="none" strokeLinecap="round" />
+          <path d="M5 31c0-6 6-8 8-12 1-5 8-8 12-4 3 3 1 7 5 9 4 3 3 9-3 11H10c-3 0-5-1-5-4Z" fill={c} />
+          <path d="M13 19c3 1 6 0 8-3M10 27c6 2 12 1 20-2" stroke={c2} strokeWidth="1.6" fill="none" opacity=".7" strokeLinecap="round" />
         </svg>
       );
-    case 'berry':
+    case 'snow':
       return (
-        <svg viewBox="0 0 40 40" aria-hidden="true">
-          <path d="M20 37C10 29 4 22 6 15c2-6 10-6 14-1 4-5 12-5 14 1 2 7-4 14-14 22Z" fill={c} />
-          {[[14, 18], [22, 16], [18, 24], [26, 22], [20, 30]].map(([x, y], i) => (
-            <ellipse key={i} cx={x} cy={y} rx="1" ry="1.6" fill={c2} opacity=".85" />
+        <svg viewBox="0 0 40 40" aria-hidden="true" fill="none" stroke={c} strokeWidth="2.2" strokeLinecap="round">
+          {[0, 60, 120].map((r) => (
+            <g key={r} transform={`rotate(${r} 20 20)`}>
+              <path d="M20 4v32M14 9l6 5 6-5M14 31l6-5 6 5" />
+            </g>
           ))}
-          <path d="M13 12c3-4 6-3 7 0 1-3 5-4 8 0-4 1-6 1-8 0-2 1-4 1-7 0Z" fill="#6C9A5A" />
-        </svg>
-      );
-    case 'leaf':
-      return (
-        <svg viewBox="0 0 40 40" aria-hidden="true">
-          <path d="M5 35C5 17 17 5 35 5c0 18-11 30-30 30Z" fill={c} />
-          <path d="M7 33C16 24 24 16 32 8" stroke={c2} strokeWidth="1.5" fill="none" opacity=".7" />
         </svg>
       );
   }

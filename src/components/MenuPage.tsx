@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
+import { AnimatePresence, MotionConfig, motion, useMotionValue, useScroll, useSpring, useTransform } from 'framer-motion';
+import type { MotionValue, Variants } from 'framer-motion';
 import { BRAND, STALL } from '../config';
-import { CATEGORIES, FLAVORS } from '../data/flavors';
-import type { Flavor } from '../data/flavors';
-import { cartStore, ledgerStore, stockLeft, useStore } from '../lib/store';
+import { FLAVORS } from '../data/flavors';
+import type { Flavor, GarnishSpec } from '../data/flavors';
+import { cartStore } from '../lib/store';
+import { useMem } from '../lib/mem';
+import { startLive, stopLive } from '../lib/data';
 import {
   addLine,
   changeQty,
@@ -11,47 +15,135 @@ import {
   fmt,
   linesJars,
   linesTotal,
-  lineMeta,
   makeLine,
-  toppingName,
-  unitPrice,
+  priceOf,
+  qtyInLines,
+  stockOf,
+  sweetLabel,
+  useProducts,
 } from '../lib/pricing';
 import { GarnishShape, JarArt } from './JarArt';
 import { Customizer, defaultSel } from './Customizer';
 import type { Sel } from './Customizer';
 import { Reveal, Sheet, Stepper, Toast, prefersReducedMotion, useMedia, useToast } from './ui';
 
+const EASE = [0.22, 1, 0.36, 1] as const;
+type NavMode = 'hero' | 'paper' | 'dark';
+
 const themeVars = (f: Flavor) =>
-  ({
-    '--bg': f.theme.bg,
-    '--fg': f.theme.fg,
-    '--accent': f.theme.accent,
-    '--on-accent': f.theme.onAccent,
-  }) as CSSProperties;
+  ({ '--bg': f.theme.bg, '--fg': f.theme.fg, '--accent': f.theme.accent, '--on-accent': f.theme.onAccent }) as CSSProperties;
 
 const scrollToId = (id: string) =>
   document.getElementById(id)?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+
+/* ── animation variants (direction-aware: `custom` is +1 / -1) ── */
+const jarV: Variants = {
+  enter: (d: number) => ({ opacity: 0, x: d * 36, scale: 0.92 }),
+  center: { opacity: 1, x: 0, scale: 1, transition: { type: 'spring', stiffness: 200, damping: 22 } },
+  exit: (d: number) => ({ opacity: 0, x: d * -36, scale: 0.92, transition: { duration: 0.4, ease: EASE } }),
+};
+const wmV: Variants = {
+  enter: (d: number) => ({ opacity: 0, x: d * 24 }),
+  center: { opacity: 0.07, x: 0, transition: { duration: 0.55, ease: EASE } },
+  exit: (d: number) => ({ opacity: 0, x: d * -24, transition: { duration: 0.4, ease: EASE } }),
+};
+const copyV: Variants = {
+  enter: {},
+  center: { transition: { staggerChildren: 0.05, delayChildren: 0.05 } },
+  exit: { opacity: 0, transition: { duration: 0.2 } },
+};
+const riseV: Variants = {
+  enter: { opacity: 0, y: 14 },
+  center: { opacity: 1, y: 0, transition: { duration: 0.55, ease: EASE } },
+};
+const groupV: Variants = {
+  enter: {},
+  center: { transition: { staggerChildren: 0.06 } },
+  exit: { transition: { staggerChildren: 0.03 } },
+};
+
+/** One floating piece. Front pieces fly in from "outside the screen" (big and soft), back pieces drop in from far away (small). */
+function Garnish({ g, i, dir, mx, my }: { g: GarnishSpec; i: number; dir: number; mx: MotionValue<number>; my: MotionValue<number> }) {
+  const front = g.layer === 'front';
+  const sign = front ? -1 : 1;
+  const px = useTransform(mx, (v) => v * g.depth * sign);
+  const py = useTransform(my, (v) => v * g.depth * sign);
+  const rest = g.o ?? 1;
+  const variants: Variants = front
+    ? {
+        enter: (d: number) => ({ opacity: 0, scale: 1.9, x: d * 44, y: -30, rotate: d * 8 }),
+        center: { opacity: rest, scale: 1, x: 0, y: 0, rotate: 0, transition: { type: 'spring', stiffness: 120, damping: 16 } },
+        exit: (d: number) => ({ opacity: 0, scale: 1.4, x: d * -44, rotate: d * -8, transition: { duration: 0.4, ease: EASE } }),
+      }
+    : {
+        enter: (d: number) => ({ opacity: 0, scale: 0.4, x: d * 20, y: -90 }),
+        center: { opacity: rest, scale: 1, x: 0, y: 0, transition: { type: 'spring', stiffness: 90, damping: 14 } },
+        exit: { opacity: 0, scale: 0.5, y: 30, transition: { duration: 0.35, ease: EASE } },
+      };
+  return (
+    <motion.div
+      className={`garnish g-${g.layer}`}
+      style={{ '--gx': `${g.x}%`, '--gy': `${g.y}%`, '--gmx': `${g.mx}%`, '--gmy': `${g.my}%`, '--size': `${g.size}px`, x: px, y: py } as never}
+    >
+      <motion.div
+        className="garnish-fx"
+        variants={variants}
+        custom={dir}
+        style={g.blur ? { filter: `blur(${g.blur}px)` } : undefined}
+        transition={{ delay: i * 0.04 }}
+      >
+        <div className="garnish-in" style={{ '--rot': `${g.rot}deg`, '--delay': `${g.delay}s` } as CSSProperties}>
+          <GarnishShape g={g} />
+        </div>
+      </motion.div>
+    </motion.div>
+  );
+}
+
+function GarnishLayer({
+  f,
+  layer,
+  dir,
+  mx,
+  my,
+  y,
+}: {
+  f: Flavor;
+  layer: 'back' | 'front';
+  dir: number;
+  mx: MotionValue<number>;
+  my: MotionValue<number>;
+  y: MotionValue<number>;
+}) {
+  return (
+    <motion.div className={`g-layer g-${layer}`} style={{ y }} variants={groupV} initial="enter" animate="center" exit="exit">
+      {f.garnish.map((g, i) => (g.layer === layer ? <Garnish key={i} g={g} i={i} dir={dir} mx={mx} my={my} /> : null))}
+    </motion.div>
+  );
+}
 
 export default function MenuPage() {
   const [idx, setIdx] = useState(0);
   const [dir, setDir] = useState(1);
   const [sel, setSel] = useState<Sel>(defaultSel);
-  const [sheet, setSheet] = useState<null | 'custom' | 'order' | 'nav' | 'search'>(null);
-  const [cat, setCat] = useState<(typeof CATEGORIES)[number]>('ALL');
+  const [sheet, setSheet] = useState<null | 'custom' | 'cart' | 'nav' | 'search'>(null);
   const [toast, showToast] = useToast();
   const [navMode, setNavMode] = useState<NavMode>('hero');
   const [active, setActive] = useState('showcase');
-  const [out, setOut] = useState<{ f: Flavor; dir: number } | null>(null);
-  const prevIdx = useRef(0);
-  const outTimer = useRef(0);
   const heroRef = useRef<HTMLElement>(null);
   const wide = useMedia('(min-width: 900px)');
 
-  const cart = useStore(cartStore);
-  const ledger = useStore(ledgerStore);
+  useProducts(); // re-render when live prices / stock change
+  const cart = useMem(cartStore);
   const f = FLAVORS[idx];
-  const left = stockLeft(ledger, f.id);
+  const left = stockOf(f.id);
+  const soldOut = left !== null && left <= 0;
   const cartJars = linesJars(cart.lines);
+
+  useEffect(() => {
+    startLive(false);
+    return stopLive;
+  }, []);
 
   const go = useCallback((delta: number) => {
     setDir(delta >= 0 ? 1 : -1);
@@ -62,18 +154,6 @@ export default function MenuPage() {
     setIdx(i);
   };
 
-  // keep the previous flavor on stage while it animates out
-  useEffect(() => {
-    if (prevIdx.current === idx) return;
-    const prev = FLAVORS[prevIdx.current];
-    prevIdx.current = idx;
-    setOut({ f: prev, dir });
-    window.clearTimeout(outTimer.current);
-    outTimer.current = window.setTimeout(() => setOut(null), 600);
-  }, [idx, dir]);
-  useEffect(() => () => window.clearTimeout(outTimer.current), []);
-
-  // keyboard ← →
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (sheet) return;
@@ -86,52 +166,62 @@ export default function MenuPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [go, sheet]);
 
-  // parallax (pointer + scroll) and nav mode
+  /* scroll-linked exit: 0 → 1 while the hero scrolls away */
+  const { scrollYProgress } = useScroll({ target: heroRef, offset: ['start start', 'end start'] });
+  const jarY = useTransform(scrollYProgress, [0, 1], [0, -48]);
+  const jarScale = useTransform(scrollYProgress, [0, 1], [1, 0.94]);
+  const backY = useTransform(scrollYProgress, [0, 1], [0, -32]);
+  const frontY = useTransform(scrollYProgress, [0, 1], [0, -80]);
+  const copyOpacity = useTransform(scrollYProgress, [0, 1], [1, 0.15]);
+
+  /* pointer parallax (mouse only) */
+  const mx = useMotionValue(0);
+  const my = useMotionValue(0);
+  const smx = useSpring(mx, { stiffness: 60, damping: 18 });
+  const smy = useSpring(my, { stiffness: 60, damping: 18 });
+  const jarPx = useTransform(smx, (v) => v * -10);
+  const jarPy = useTransform(smy, (v) => v * -6);
+  const onMove = (e: React.PointerEvent) => {
+    if (e.pointerType !== 'mouse' || prefersReducedMotion()) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    mx.set(((e.clientX - r.left) / r.width - 0.5) * 2);
+    my.set(((e.clientY - r.top) / r.height - 0.5) * 2);
+  };
+
+  /* nav colour mode + active link follow the section under the nav */
   useEffect(() => {
-    const hero = heroRef.current;
-    if (!hero) return;
-    const reduce = prefersReducedMotion();
     let raf = 0;
     const update = () => {
       raf = 0;
-      const sy = Math.min(1, Math.max(0, window.scrollY / window.innerHeight));
-      if (!reduce) hero.style.setProperty('--sy', String(sy));
       let mode: NavMode = 'hero';
       let act = 'showcase';
       const probeNav = 32;
       const probeLink = window.innerHeight * 0.4;
-      (['showcase', 'menu', 'story'] as const).forEach((id) => {
+      (['showcase', 'menu'] as const).forEach((id) => {
         const r = document.getElementById(id)?.getBoundingClientRect();
         if (!r) return;
-        if (r.top <= probeNav && r.bottom > probeNav) mode = id === 'showcase' ? 'hero' : id === 'menu' ? 'paper' : 'dark';
+        if (r.top <= probeNav && r.bottom > probeNav) mode = id === 'showcase' ? 'hero' : 'paper';
         if (r.top <= probeLink && r.bottom > probeLink) act = id;
       });
       const ft = document.querySelector('.foot')?.getBoundingClientRect();
       if (ft && ft.top <= probeNav) mode = 'dark';
-      if (ft && ft.top <= probeLink) act = 'story';
       setNavMode(mode);
       setActive(act);
     };
     const onScroll = () => {
       if (!raf) raf = requestAnimationFrame(update);
     };
-    const onMove = (e: PointerEvent) => {
-      if (reduce || e.pointerType !== 'mouse') return;
-      const r = hero.getBoundingClientRect();
-      hero.style.setProperty('--mx', String(((e.clientX - r.left) / r.width - 0.5) * 2));
-      hero.style.setProperty('--my', String(((e.clientY - r.top) / r.height - 0.5) * 2));
-    };
     update();
     window.addEventListener('scroll', onScroll, { passive: true });
-    hero.addEventListener('pointermove', onMove);
+    window.addEventListener('resize', onScroll);
     return () => {
       window.removeEventListener('scroll', onScroll);
-      hero.removeEventListener('pointermove', onMove);
+      window.removeEventListener('resize', onScroll);
       if (raf) cancelAnimationFrame(raf);
     };
   }, []);
 
-  // swipe / drag
+  /* swipe / drag to change flavor */
   const drag = useRef<{ x: number; y: number } | null>(null);
   const onDown = (e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest('.no-swipe')) return;
@@ -146,321 +236,262 @@ export default function MenuPage() {
     if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.4) go(dx < 0 ? 1 : -1);
   };
 
-  const addToOrder = (flavor: Flavor, s: Sel) => {
-    const lf = stockLeft(ledgerStore.get(), flavor.id);
-    const inCart = cart.lines.filter((l) => l.flavorId === flavor.id).reduce((a, l) => a + l.qty, 0);
-    if (inCart + s.qty > lf) {
+  const addToCart = (flavor: Flavor, s: Sel) => {
+    const lf = stockOf(flavor.id);
+    const inCart = qtyInLines(cart.lines, flavor.id);
+    if (lf !== null && inCart + s.qty > lf) {
       showToast(lf === 0 ? `${flavor.name} is sold out` : `Only ${lf} ${flavor.name} left`);
       return;
     }
-    cartStore.set((c) => ({ lines: addLine(c.lines, makeLine(flavor.id, s.size, s.sweet, s.tops, s.qty)) }));
-    showToast(s.qty > 1 ? `${s.qty} × ${flavor.name} added to order` : `${flavor.name} added to order`);
+    cartStore.set((c) => ({ lines: addLine(c.lines, makeLine(flavor.id, s.sweet, s.qty)) }));
+    showToast(s.qty > 1 ? `${s.qty} × ${flavor.name} added to cart` : `${flavor.name} added to cart`);
     setSel((p) => ({ ...p, qty: 1 }));
     setSheet(null);
   };
 
-  const visible = useMemo(() => FLAVORS.filter((x) => cat === 'ALL' || x.category === cat), [cat]);
+  const footItems = [
+    { label: 'LOCATION', value: `${STALL.location}, ${STALL.address}` },
+    { label: 'HOURS', value: STALL.hours },
+    STALL.instagram && { label: 'INSTAGRAM', value: `@${STALL.instagram}`, href: `https://instagram.com/${STALL.instagram}` },
+    STALL.contact && { label: 'CONTACT', value: STALL.contact, href: `tel:${STALL.contact.replace(/\s/g, '')}` },
+  ].filter(Boolean) as { label: string; value: string; href?: string }[];
 
   return (
-    <div className="menu">
-      <Nav
-        f={f}
-        mode={navMode}
-        active={active}
-        qty={cartJars}
-        onOrder={() => setSheet('order')}
-        onMenu={() => setSheet('nav')}
-        onSearch={() => setSheet('search')}
-      />
+    <MotionConfig reducedMotion="user">
+      <div className="menu">
+        <Nav f={f} mode={navMode} active={active} qty={cartJars} onCart={() => setSheet('cart')} onMenu={() => setSheet('nav')} onSearch={() => setSheet('search')} />
 
-      {/* ───────── HERO ───────── */}
-      <section
-        id="showcase"
-        ref={heroRef}
-        className="hero"
-        style={themeVars(f)}
-        onPointerDown={onDown}
-        onPointerUp={onUp}
-        aria-roledescription="carousel"
-        aria-label="Flavors"
-      >
-        {out && (
-          <div className="hero-wm out" key={`wmo-${out.f.id}`} aria-hidden="true" style={{ '--dir': out.dir } as CSSProperties}>
-            {out.f.watermark}
-          </div>
-        )}
-        <div className="hero-wm" key={`wm-${f.id}`} aria-hidden="true" style={{ '--dir': dir } as CSSProperties}>
-          {f.watermark}
-        </div>
+        {/* ───────── SHOWCASE ───────── */}
+        <section
+          id="showcase"
+          ref={heroRef}
+          className="hero"
+          style={themeVars(f)}
+          onPointerDown={onDown}
+          onPointerUp={onUp}
+          onPointerMove={onMove}
+          aria-roledescription="carousel"
+          aria-label="Flavors"
+        >
+          <AnimatePresence custom={dir}>
+            <motion.div key={`wm-${f.id}`} className="hero-wm" aria-hidden="true" custom={dir} variants={wmV} initial="enter" animate="center" exit="exit">
+              {f.watermark}
+            </motion.div>
+          </AnimatePresence>
 
-        <div className="hero-grid">
-          <div className="hero-copy" key={`copy-${f.id}`} style={{ '--dir': dir } as CSSProperties}>
-            <div className="hero-index num">
-              <span>{f.no}</span>
-              <i />
-              <span>{String(FLAVORS.length).padStart(2, '0')}</span>
-              <em>{BRAND.seasonTag}</em>
+          <AnimatePresence custom={dir}>
+            <GarnishLayer key={`b-${f.id}`} f={f} layer="back" dir={dir} mx={smx} my={smy} y={backY} />
+          </AnimatePresence>
+
+          <div className="hero-grid">
+            <motion.div className="hero-copy-wrap" style={{ opacity: copyOpacity }}>
+              <AnimatePresence mode="popLayout" custom={dir}>
+                <motion.div key={f.id} className="hero-copy" variants={copyV} initial="enter" animate="center" exit="exit">
+                  <motion.div variants={riseV} className="hero-index num">
+                    <span>{f.no}</span>
+                    <i />
+                    <span>{String(FLAVORS.length).padStart(2, '0')}</span>
+                    <em>{BRAND.seasonTag}</em>
+                  </motion.div>
+                  <motion.h1 variants={riseV} className="hero-title">{f.name}</motion.h1>
+                  <motion.p variants={riseV} className="hero-tag">{f.tagline}</motion.p>
+                  <motion.p variants={riseV} className="hero-desc">{f.description}</motion.p>
+                  <motion.ul variants={riseV} className="pills">
+                    {f.tags.map((t) => (
+                      <li key={t}>{t}</li>
+                    ))}
+                  </motion.ul>
+                  <motion.div variants={riseV} className="hero-price">
+                    <span>ONLY</span>
+                    <strong className="num">{fmt(priceOf(f.id))}</strong>
+                    <span>EACH</span>
+                  </motion.div>
+                </motion.div>
+              </AnimatePresence>
+            </motion.div>
+
+            <div className="hero-stage" aria-live="polite">
+              <motion.div className="jar-scroll" style={{ y: jarY, scale: jarScale }}>
+                <AnimatePresence custom={dir}>
+                  <motion.div key={f.id} className="layer" custom={dir} variants={jarV} initial="enter" animate="center" exit="exit">
+                    <motion.div className="jar" style={{ x: jarPx, y: jarPy }}>
+                      <div className="jar-bob">
+                        <JarArt f={f} />
+                      </div>
+                      {soldOut && <span className="soldout-badge">SOLD OUT</span>}
+                    </motion.div>
+                  </motion.div>
+                </AnimatePresence>
+              </motion.div>
             </div>
-            <h1 className="hero-title">{f.name}</h1>
-            <p className="hero-tag">{f.tagline}</p>
-            <p className="hero-desc">{f.description}</p>
-            <ul className="pills">
-              {f.tags.map((t) => (
-                <li key={t}>{t}</li>
-              ))}
-            </ul>
-            <div className="hero-price">
-              <span>FROM</span>
-              <strong className="num">{fmt(f.price)}</strong>
-            </div>
+
+            {wide && (
+              <aside className="hero-side no-swipe" aria-label="Customize">
+                <Customizer f={f} sel={sel} setSel={setSel} left={left} onAdd={() => addToCart(f, sel)} />
+              </aside>
+            )}
           </div>
 
-          <div className="hero-stage" aria-live="polite">
-            {out && <StageLayer key={`out-${out.f.id}`} f={out.f} dir={out.dir} exit soldOut={false} />}
-            <StageLayer key={`layer-${f.id}`} f={f} dir={dir} soldOut={left <= 0} />
-          </div>
+          <AnimatePresence custom={dir}>
+            <GarnishLayer key={`f-${f.id}`} f={f} layer="front" dir={dir} mx={smx} my={smy} y={frontY} />
+          </AnimatePresence>
 
-          {wide && (
-            <aside className="hero-side no-swipe" aria-label="Customize">
-              <Customizer f={f} sel={sel} setSel={setSel} left={left} onAdd={() => addToOrder(f, sel)} />
-            </aside>
-          )}
-        </div>
-
-        <div className="hero-dock">
-          <div className="dock-row no-swipe">
-            <button type="button" className="icon-btn arrow" aria-label="Previous flavor" onClick={() => go(-1)}>
-              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                <path d="m10 3-5 5 5 5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-            <div className="thumbs" role="tablist" aria-label="Choose flavor">
-              {FLAVORS.map((x, i) => (
-                <button
-                  key={x.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={i === idx}
-                  aria-label={x.name}
-                  className="thumb"
-                  data-on={i === idx}
-                  style={{ background: x.theme.bg }}
-                  onClick={() => pick(i)}
-                >
-                  <JarArt f={{ ...x, image: '' }} />
-                </button>
-              ))}
-            </div>
-            <button type="button" className="icon-btn arrow" aria-label="Next flavor" onClick={() => go(1)}>
-              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                <path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-          </div>
-
-          {!wide && (
-            <button type="button" className="btn btn-hair cta no-swipe" disabled={left <= 0} onClick={() => setSheet('custom')}>
-              {left <= 0 ? 'SOLD OUT' : 'CUSTOMIZE & ADD'}
-            </button>
-          )}
-
-          <div className="progress num" aria-hidden="true">
-            <span>{f.no}</span>
-            <div className="progress-track">
-              <i style={{ width: `${((idx + 1) / FLAVORS.length) * 100}%` }} />
-            </div>
-            <span>{String(FLAVORS.length).padStart(2, '0')}</span>
-            <em className="hint-touch">SWIPE TO EXPLORE</em>
-            <em className="hint-mouse">DRAG OR USE ← →</em>
-          </div>
-        </div>
-      </section>
-
-      {/* ───────── MENU GRID ───────── */}
-      <section id="menu" className="paper menu-sec">
-        <div className="wrap">
-          <div className="menu-head">
-            <Reveal as="h2" className="mega" y={28}>MENU</Reveal>
-            <div className="filters" role="group" aria-label="Filter by type">
-              {CATEGORIES.map((c) => (
-                <button key={c} type="button" className="pill-btn" data-on={cat === c} aria-pressed={cat === c} onClick={() => setCat(c)}>
-                  {c}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="cards">
-            {visible.map((x, ci) => {
-              const lf = stockLeft(ledger, x.id);
-              return (
-                <Reveal as="article" key={x.id} className="card" delay={ci * 80} y={24}>
+          <div className="hero-dock">
+            <div className="dock-row no-swipe">
+              <button type="button" className="icon-btn arrow" aria-label="Previous flavor" onClick={() => go(-1)}>
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                  <path d="m10 3-5 5 5 5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+              <div className="thumbs" role="tablist" aria-label="Choose flavor">
+                {FLAVORS.map((x, i) => (
                   <button
+                    key={x.id}
                     type="button"
-                    className="card-stage"
-                    style={{ background: x.theme.bg, color: x.theme.fg }}
-                    aria-label={`Show ${x.name} in the showcase`}
-                    onClick={() => {
-                      pick(FLAVORS.indexOf(x));
-                      scrollToId('showcase');
-                    }}
+                    role="tab"
+                    aria-selected={i === idx}
+                    aria-label={x.name}
+                    className="thumb"
+                    data-on={i === idx}
+                    style={{ background: x.theme.bg }}
+                    onClick={() => pick(i)}
                   >
-                    <span className="card-wm" aria-hidden="true">{x.watermark}</span>
-                    <span className="card-jar"><JarArt f={x} /></span>
-                    <span className="card-no num">{x.no}</span>
+                    <JarArt f={x} />
                   </button>
-                  <div className="card-body">
-                    <span className="micro">{x.category}</span>
-                    <div className="card-row">
-                      <h3 className="serif">{x.name}</h3>
-                      <strong className="num price">{fmt(x.price)}</strong>
-                    </div>
-                    <p>{x.description}</p>
+                ))}
+              </div>
+              <button type="button" className="icon-btn arrow" aria-label="Next flavor" onClick={() => go(1)}>
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                  <path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+            </div>
+
+            {!wide && (
+              <button type="button" className="btn btn-hair cta no-swipe" disabled={soldOut} onClick={() => setSheet('custom')}>
+                {soldOut ? 'SOLD OUT' : 'CUSTOMIZE & ADD'}
+              </button>
+            )}
+
+            <div className="progress num" aria-hidden="true">
+              <span>{f.no}</span>
+              <div className="progress-track">
+                <i style={{ width: `${((idx + 1) / FLAVORS.length) * 100}%` }} />
+              </div>
+              <span>{String(FLAVORS.length).padStart(2, '0')}</span>
+              <em className="hint-touch">SWIPE TO EXPLORE</em>
+              <em className="hint-mouse">DRAG OR USE ← →</em>
+            </div>
+          </div>
+        </section>
+
+        {/* ───────── MENU ───────── */}
+        <section id="menu" className="paper menu-sec">
+          <div className="wrap">
+            <div className="menu-head">
+              <Reveal as="h2" className="mega" y={28}>
+                MENU
+              </Reveal>
+              <Reveal as="p" className="menu-note" y={20} delay={0.08}>
+                One size, two flavors. {fmt(priceOf(FLAVORS[0].id))} each.
+              </Reveal>
+            </div>
+            <div className="cards">
+              {FLAVORS.map((x, ci) => {
+                const lf = stockOf(x.id);
+                const out = lf !== null && lf <= 0;
+                return (
+                  <Reveal as="article" key={x.id} className="card" delay={ci * 0.08} y={24} whileTap={{ scale: 0.98 }}>
                     <button
                       type="button"
-                      className="btn btn-ink quick"
-                      disabled={lf <= 0}
-                      onClick={() => addToOrder(x, defaultSel())}
+                      className="card-stage"
+                      style={{ background: x.theme.bg, color: x.theme.fg }}
+                      aria-label={`Show ${x.name} in the showcase`}
+                      onClick={() => {
+                        pick(FLAVORS.indexOf(x));
+                        scrollToId('showcase');
+                      }}
                     >
-                      {lf <= 0 ? 'SOLD OUT' : 'QUICK ADD +'}
+                      <span className="card-wm" aria-hidden="true">{x.watermark}</span>
+                      <span className="card-jar"><JarArt f={x} /></span>
+                      <span className="card-no num">{x.no}</span>
                     </button>
-                  </div>
-                </Reveal>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
-      {/* ───────── STORY ───────── */}
-      <section id="story" className="story">
-        <div className="wrap">
-          <Reveal as="blockquote" y={24}>
-            “{BRAND.quote.before}
-            <Reveal as="em" className="rv-inline" delay={120} y={24}>{BRAND.quote.accent}</Reveal>”
-          </Reveal>
-          <div className="stats">
-            <Reveal delay={0} y={20}>
-              <strong className="num">3</strong>
-              <span>SIGNATURE FLAVORS</span>
-            </Reveal>
-            <Reveal delay={100} y={20}>
-              <strong className="num">200ml</strong>
-              <span>GLASS JAR, CHILLED</span>
-            </Reveal>
-            <Reveal delay={200} y={20}>
-              <strong className="num">30s</strong>
-              <span>FROM ORDER TO SPOON</span>
-            </Reveal>
-          </div>
-        </div>
-      </section>
-
-      {/* ───────── FOOTER ───────── */}
-      <footer className="foot">
-        <Reveal className="foot-mark" y={32} aria-hidden="true" style={{ color: f.theme.accent }}>
-          {BRAND.name}
-        </Reveal>
-        <div className="wrap foot-info">
-          <div>
-            <span className="micro">STALL LOCATION</span>
-            <p>{STALL.location}</p>
-          </div>
-          <div>
-            <span className="micro">HOURS</span>
-            <p>{STALL.hours}</p>
-          </div>
-          <div>
-            <span className="micro">INSTAGRAM</span>
-            <p>
-              <a href={`https://instagram.com/${STALL.instagram}`} target="_blank" rel="noopener noreferrer">@{STALL.instagram}</a>
-            </p>
-          </div>
-          <div>
-            <span className="micro">CONTACT</span>
-            <p>
-              <a href={`tel:${STALL.contact.replace(/\s/g, '')}`}>{STALL.contact}</a>
-            </p>
-          </div>
-        </div>
-      </footer>
-
-      {/* ───────── SHEETS ───────── */}
-      <Sheet open={sheet === 'custom' && !wide} onClose={() => setSheet(null)} title={f.name} style={themeVars(f)} className="sheet-themed">
-        <Customizer bare f={f} sel={sel} setSel={setSel} left={left} onAdd={() => addToOrder(f, sel)} />
-      </Sheet>
-
-      <Sheet open={sheet === 'order'} onClose={() => setSheet(null)} title={`Your order · ${cartJars}`} className="sheet-dark">
-        <OrderList />
-      </Sheet>
-
-      <Sheet open={sheet === 'nav'} onClose={() => setSheet(null)} title={BRAND.name} className="sheet-dark">
-        <nav className="drawer-nav">
-          {[
-            ['Showcase', 'showcase'],
-            ['Menu', 'menu'],
-            ['Story', 'story'],
-          ].map(([label, id]) => (
-            <button key={id} type="button" onClick={() => { setSheet(null); setTimeout(() => scrollToId(id), 60); }}>
-              {label}
-            </button>
-          ))}
-          <a href="#pos">POS</a>
-        </nav>
-      </Sheet>
-
-      <Sheet open={sheet === 'search'} onClose={() => setSheet(null)} title="Search" className="sheet-dark">
-        <SearchBox
-          onPick={(i) => {
-            pick(i);
-            setSheet(null);
-            window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
-          }}
-          open={sheet === 'search'}
-        />
-      </Sheet>
-
-      <Toast msg={toast} style={{ bottom: wide ? 28 : 168 }} />
-    </div>
-  );
-}
-
-type NavMode = 'hero' | 'paper' | 'dark';
-
-/** One flavor's jar + floating garnishes. The outgoing flavor renders a second copy with `exit`. */
-function StageLayer({ f, dir, exit, soldOut }: { f: Flavor; dir: number; exit?: boolean; soldOut: boolean }) {
-  return (
-    <div className={`layer${exit ? ' out' : ''}`} style={{ '--dir': dir } as CSSProperties} aria-hidden={exit || undefined}>
-      <div className="garnishes" aria-hidden="true">
-        {f.garnish.map((g, i) => (
-          <div
-            key={i}
-            className="garnish"
-            style={
-              {
-                left: `${g.x}%`,
-                top: `${g.y}%`,
-                '--size': `${g.size}px`,
-                '--d': g.depth,
-                '--fy': g.depth > 40 ? 80 : 32,
-                '--i': i,
-                '--rot': `${g.rot}deg`,
-                '--delay': `${g.delay}s`,
-              } as CSSProperties
-            }
-          >
-            <div className="garnish-in">
-              <GarnishShape g={g} />
+                    <div className="card-body">
+                      <div className="card-row">
+                        <h3 className="serif">{x.name}</h3>
+                        <strong className="num price">{fmt(priceOf(x.id))}</strong>
+                      </div>
+                      <span className="micro">{x.tagline}</span>
+                      <p>{x.description}</p>
+                      <button type="button" className="btn btn-ink quick" disabled={out} onClick={() => addToCart(x, defaultSel())}>
+                        {out ? 'SOLD OUT' : 'QUICK ADD +'}
+                      </button>
+                    </div>
+                  </Reveal>
+                );
+              })}
             </div>
           </div>
-        ))}
+        </section>
+
+        {/* ───────── FOOTER ───────── */}
+        <footer className="foot">
+          <Reveal className="foot-mark" y={32} duration={0.7} aria-hidden="true" style={{ color: f.theme.accent }}>
+            {BRAND.name}
+          </Reveal>
+          <div className="wrap foot-info">
+            {footItems.map((it) => (
+              <div key={it.label}>
+                <span className="micro">{it.label}</span>
+                <p>{it.href ? <a href={it.href} target={it.href.startsWith('http') ? '_blank' : undefined} rel="noopener noreferrer">{it.value}</a> : it.value}</p>
+              </div>
+            ))}
+          </div>
+        </footer>
+
+        {/* ───────── SHEETS ───────── */}
+        <Sheet open={sheet === 'custom' && !wide} onClose={() => setSheet(null)} title={f.name} style={themeVars(f)} className="sheet-themed">
+          <Customizer bare f={f} sel={sel} setSel={setSel} left={left} onAdd={() => addToCart(f, sel)} />
+        </Sheet>
+
+        <Sheet open={sheet === 'cart'} onClose={() => setSheet(null)} title={`Your cart · ${cartJars}`} className="sheet-dark">
+          <CartList />
+        </Sheet>
+
+        <Sheet open={sheet === 'nav'} onClose={() => setSheet(null)} title={BRAND.name} className="sheet-dark">
+          <nav className="drawer-nav">
+            {[
+              ['Showcase', 'showcase'],
+              ['Menu', 'menu'],
+            ].map(([label, id]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setSheet(null);
+                  setTimeout(() => scrollToId(id), 60);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+        </Sheet>
+
+        <Sheet open={sheet === 'search'} onClose={() => setSheet(null)} title="Search" className="sheet-dark">
+          <SearchBox
+            open={sheet === 'search'}
+            onPick={(i) => {
+              pick(i);
+              setSheet(null);
+              window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+            }}
+          />
+        </Sheet>
+
+        <Toast msg={toast} style={{ bottom: wide ? 28 : 168 }} />
       </div>
-      <div className="jar">
-        <div className="jar-bob">
-          <JarArt f={f} />
-        </div>
-        {soldOut && <span className="soldout-badge">SOLD OUT</span>}
-      </div>
-    </div>
+    </MotionConfig>
   );
 }
 
@@ -469,7 +500,7 @@ function Nav({
   mode,
   active,
   qty,
-  onOrder,
+  onCart,
   onMenu,
   onSearch,
 }: {
@@ -477,7 +508,7 @@ function Nav({
   mode: NavMode;
   active: string;
   qty: number;
-  onOrder: () => void;
+  onCart: () => void;
   onMenu: () => void;
   onSearch: () => void;
 }) {
@@ -489,14 +520,19 @@ function Nav({
         : ({ ...themeVars(f), '--navbg': 'transparent' } as CSSProperties);
   return (
     <header className="nav" data-mode={mode} style={style}>
-      <a className="brand" href="#home" onClick={(e) => { e.preventDefault(); window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' }); }}>
+      <a
+        className="brand"
+        href="/"
+        onClick={(e) => {
+          e.preventDefault();
+          window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+        }}
+      >
         {BRAND.name}
       </a>
       <nav className="nav-links" aria-label="Sections">
         <button type="button" data-active={active === 'showcase'} onClick={() => scrollToId('showcase')}>Showcase</button>
         <button type="button" data-active={active === 'menu'} onClick={() => scrollToId('menu')}>Menu</button>
-        <button type="button" data-active={active === 'story'} onClick={() => scrollToId('story')}>Story</button>
-        <a href="#pos">POS</a>
       </nav>
       <div className="nav-right">
         <button type="button" className="icon-btn nav-search" aria-label="Search flavors" onClick={onSearch}>
@@ -505,9 +541,8 @@ function Nav({
             <path d="m10.5 10.5 3 3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
           </svg>
         </button>
-        <a className="pill-btn nav-pos" href="#pos">POS</a>
-        <button type="button" className="btn btn-primary order-pill" onClick={onOrder}>
-          Order · <span className="num">{qty}</span>
+        <button type="button" className="btn btn-primary order-pill" onClick={onCart}>
+          Cart · <span className="num">{qty}</span>
         </button>
         <button type="button" className="icon-btn nav-burger" aria-label="Open menu" onClick={onMenu}>
           <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -519,11 +554,11 @@ function Nav({
   );
 }
 
-function OrderList() {
-  const cart = useStore(cartStore);
+function CartList() {
+  const cart = useMem(cartStore);
+  useProducts();
   const jars = linesJars(cart.lines);
-  if (!cart.lines.length)
-    return <p className="empty">Nothing here yet. Add a jar from the showcase or the menu.</p>;
+  if (!cart.lines.length) return <p className="empty">Your cart is empty. Add a jar from the showcase or the menu.</p>;
   return (
     <>
       <ul className="olist">
@@ -533,7 +568,7 @@ function OrderList() {
             <li key={l.key}>
               <div>
                 <b className="serif">{fl.name}</b>
-                <small>{lineMeta(l.size, l.sweetness, l.toppings.map(toppingName))}</small>
+                <small>{sweetLabel(l.sweetness)} sweetness</small>
               </div>
               <Stepper
                 label={`${fl.name} quantity`}
@@ -541,7 +576,7 @@ function OrderList() {
                 min={0}
                 onChange={(n) => cartStore.set((c) => ({ lines: changeQty(c.lines, l.key, n - l.qty) }))}
               />
-              <span className="num lt">{fmt(unitPrice(l.flavorId, l.size, l.toppings) * l.qty)}</span>
+              <span className="num lt">{fmt(priceOf(l.flavorId) * l.qty)}</span>
             </li>
           );
         })}
@@ -550,11 +585,9 @@ function OrderList() {
         <span>{jars} {jars === 1 ? 'jar' : 'jars'}</span>
         <strong className="num">{fmt(linesTotal(cart.lines))}</strong>
       </div>
-      <p className="onote">
-        Show this list at the stall counter. Ordering and payment happen with the stall team, and you will get an order number.
-      </p>
+      <p className="onote">Show this cart at the stall counter. Ordering and payment happen with the stall team, and you will get an order number.</p>
       <button type="button" className="btn btn-ghost" onClick={() => cartStore.set({ lines: [] })}>
-        Clear list
+        Clear cart
       </button>
     </>
   );
@@ -566,11 +599,12 @@ function SearchBox({ onPick, open }: { onPick: (i: number) => void; open: boolea
   useEffect(() => {
     if (open) {
       setQ('');
-      setTimeout(() => ref.current?.focus(), 250);
+      const t = setTimeout(() => ref.current?.focus(), 250);
+      return () => clearTimeout(t);
     }
   }, [open]);
   const res = FLAVORS.map((f, i) => ({ f, i })).filter(({ f }) =>
-    (f.name + ' ' + f.tags.join(' ') + ' ' + f.category + ' ' + f.description).toLowerCase().includes(q.trim().toLowerCase()),
+    (f.name + ' ' + f.tags.join(' ') + ' ' + f.description).toLowerCase().includes(q.trim().toLowerCase()),
   );
   return (
     <>
@@ -578,7 +612,7 @@ function SearchBox({ onPick, open }: { onPick: (i: number) => void; open: boolea
         ref={ref}
         className="field"
         type="search"
-        placeholder="Search flavors, e.g. caramel"
+        placeholder="Search flavors"
         value={q}
         onChange={(e) => setQ(e.target.value)}
         aria-label="Search flavors"
@@ -588,7 +622,7 @@ function SearchBox({ onPick, open }: { onPick: (i: number) => void; open: boolea
           <li key={f.id}>
             <button type="button" onClick={() => onPick(i)}>
               <b className="serif">{f.name}</b>
-              <small>{f.category} · {fmt(f.price)}</small>
+              <small>{f.tagline} · {fmt(priceOf(f.id))}</small>
             </button>
           </li>
         ))}

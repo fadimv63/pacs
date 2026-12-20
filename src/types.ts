@@ -1,25 +1,21 @@
-export type SizeId = 'regular' | 'large';
 export type SweetId = 'light' | 'standard' | 'rich';
 export type Method = 'UPI' | 'Cash';
 
+/** A line on the customer cart or the POS ticket. */
 export interface Line {
   key: string;
   flavorId: string;
-  size: SizeId;
   sweetness: SweetId;
-  toppings: string[]; // topping ids
   qty: number;
 }
 
 export interface OrderItem {
   flavorId: string;
   name: string;
-  size: SizeId;
-  sweetness: SweetId;
-  toppings: string[]; // topping names (snapshot)
   qty: number;
   unit: number;
   total: number;
+  sweetness: SweetId;
 }
 
 export interface Order {
@@ -35,13 +31,7 @@ export interface Order {
   upiRef: string;
   status: 'open' | 'collected' | 'void';
   collectedAt?: number;
-  waSent?: boolean;
-}
-
-export interface Ledger {
-  orders: Order[];
-  stock: Record<string, number>;
-  nextNo: number;
+  waSent: boolean;
 }
 
 export interface Draft {
@@ -52,6 +42,7 @@ export interface Draft {
   cash: number | null; // null = exact cash
   upiOk: boolean;
   upiRef: string;
+  clientId: string; // makes a retried "log sale" safe on the server
 }
 
 export interface Cart {

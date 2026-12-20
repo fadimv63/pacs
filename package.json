@@ -5,12 +5,13 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "build:single": "node build.mjs --inline",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "framer-motion": "^12.0.0",
+    "@supabase/supabase-js": "^2.45.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",

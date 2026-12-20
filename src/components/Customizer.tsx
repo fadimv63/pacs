@@ -1,17 +1,15 @@
 import { SIZES, SWEETNESS, TOPPINGS } from '../data/flavors';
 import type { Flavor } from '../data/flavors';
-import type { SizeId, SweetId } from '../types';
-import { fmt, unitPrice } from '../lib/pricing';
+import type { SweetId } from '../types';
+import { fmt, priceOf } from '../lib/pricing';
 import { Check, Segmented, Stepper } from './ui';
 
 export interface Sel {
-  size: SizeId;
   sweet: SweetId;
-  tops: string[];
   qty: number;
 }
 
-export const defaultSel = (): Sel => ({ size: 'regular', sweet: 'standard', tops: [], qty: 1 });
+export const defaultSel = (): Sel => ({ sweet: 'standard', qty: 1 });
 
 export function Customizer({
   f,
@@ -25,13 +23,11 @@ export function Customizer({
   sel: Sel;
   setSel: (s: Sel) => void;
   onAdd: () => void;
-  left: number;
+  left: number | null; // null = stock unknown
   bare?: boolean;
 }) {
-  const soldOut = left <= 0;
-  const total = unitPrice(f.id, sel.size, sel.tops) * sel.qty;
-  const toggle = (id: string, on: boolean) =>
-    setSel({ ...sel, tops: on ? [...sel.tops, id] : sel.tops.filter((t) => t !== id) });
+  const soldOut = left !== null && left <= 0;
+  const total = priceOf(f.id) * sel.qty;
 
   return (
     <div className={`cust ${bare ? 'cust-bare' : ''}`}>
@@ -39,14 +35,15 @@ export function Customizer({
 
       <div className="cust-group">
         <span className="cust-label">JAR SIZE</span>
-        <Segmented<SizeId>
+        <Segmented<string>
           label="Jar size"
-          value={sel.size}
-          onChange={(v) => setSel({ ...sel, size: v })}
+          value="regular"
+          onChange={() => undefined}
           options={SIZES.map((s) => ({
             value: s.id,
             label: s.label,
-            sub: s.add ? `${s.detail}, +${fmt(s.add)}` : s.detail,
+            sub: s.available ? s.detail : 'Unavailable',
+            disabled: !s.available,
           }))}
         />
       </div>
@@ -65,7 +62,7 @@ export function Customizer({
         <span className="cust-label">TOPPINGS</span>
         <div className="cust-tops">
           {TOPPINGS.map((t) => (
-            <Check key={t.id} checked={sel.tops.includes(t.id)} onChange={(v) => toggle(t.id, v)} price={`+${fmt(t.price)}`}>
+            <Check key={t.id} checked={false} disabled={!t.available} onChange={() => undefined} price={t.available ? `+${fmt(t.price)}` : 'Unavailable'}>
               {t.name}
             </Check>
           ))}
@@ -73,9 +70,9 @@ export function Customizer({
       </div>
 
       <div className="cust-foot">
-        <Stepper label="Quantity" value={sel.qty} onChange={(n) => setSel({ ...sel, qty: n })} max={Math.max(1, Math.min(20, left))} />
+        <Stepper label="Quantity" value={sel.qty} onChange={(n) => setSel({ ...sel, qty: n })} max={Math.max(1, Math.min(20, left ?? 20))} />
         <button type="button" className="btn btn-primary cust-add" disabled={soldOut} onClick={onAdd}>
-          <span>{soldOut ? 'SOLD OUT' : 'ADD TO ORDER'}</span>
+          <span>{soldOut ? 'SOLD OUT' : 'ADD TO CART'}</span>
           {!soldOut && <span className="num">{fmt(total)}</span>}
         </button>
       </div>
