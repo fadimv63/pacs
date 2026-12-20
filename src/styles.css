@@ -2037,3 +2037,8 @@ svg {
   color: #f4efea;
   font-size: 14px;
 }
+
+/* the spoon makes the photo's bounding box wider on the right; nudge so the cup body sits in the centre */
+img.jar-img {
+  translate: 4.2% 0;
+}
