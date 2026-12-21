@@ -155,7 +155,6 @@ function Counter() {
   // any edit to the ticket starts a new idempotency key; a retry of the same ticket reuses it
   const setDraft = (p: Partial<Draft>) => draftStore.set((d) => ({ ...d, ...p, clientId: '' }));
   const qtyOf = (id: string) => draft.lines.filter((l) => l.flavorId === id).reduce((a, l) => a + l.qty, 0);
-  const nextNo = Math.max(100, ...ledger.list.map((o) => o.no)) + 1;
 
   const add = (f: Flavor) => {
     if (leftFor(f.id, draft.lines) <= 0) {
@@ -186,7 +185,7 @@ function Counter() {
   };
 
   const ticket = (
-    <Ticket draft={draft} total={total} jars={jars} err={err} busy={busy} nextNo={nextNo} onChange={setDraft} onComplete={complete} />
+    <Ticket draft={draft} total={total} jars={jars} err={err} busy={busy} onChange={setDraft} onComplete={complete} />
   );
 
   return (
@@ -246,7 +245,7 @@ function Counter() {
             <strong className="num">{fmt(total)}</strong>
             <span className="mbar-go">VIEW TICKET ›</span>
           </button>
-          <Sheet open={ticketOpen} onClose={() => setTicketOpen(false)} title={`Ticket #${nextNo}`} className="sheet-dark sheet-tall">
+          <Sheet open={ticketOpen} onClose={() => setTicketOpen(false)} title="Ticket" className="sheet-dark sheet-tall">
             {ticket}
           </Sheet>
         </>
@@ -268,7 +267,6 @@ function Ticket({
   jars,
   err,
   busy,
-  nextNo,
   onChange,
   onComplete,
 }: {
@@ -277,7 +275,6 @@ function Ticket({
   jars: number;
   err: string;
   busy: boolean;
-  nextNo: number;
   onChange: (p: Partial<Draft>) => void;
   onComplete: () => void;
 }) {
@@ -292,7 +289,7 @@ function Ticket({
     <div className="ticket-in">
       <div className="ticket-top">
         <span className="micro">TICKET</span>
-        <b className="num big">#{nextNo}</b>
+        <b className="big">ID on save</b>
       </div>
 
       {!draft.lines.length ? (
@@ -430,12 +427,12 @@ function Ticket({
 function Done({ order, onNew }: { order: Order; onNew: () => void }) {
   const link = waLink(
     order.phone,
-    WHATSAPP.message({ no: order.no, name: order.name, items: itemsText(order), total: fmt(order.total) }),
+    WHATSAPP.message({ code: order.code, name: order.name, items: itemsText(order), total: fmt(order.total) }),
   );
   return (
     <div className="done">
-      <span className="micro">ORDER NUMBER</span>
-      <b className="num huge">#{order.no}</b>
+      <span className="micro">ORDER ID</span>
+      <b className="num huge">#{order.code}</b>
       <p className="done-name serif">{order.name || 'Guest'}</p>
       <p className="done-items">{itemsText(order)}</p>
       <p className="num done-total">{fmt(order.total)} · {order.method}</p>
@@ -468,7 +465,9 @@ function Collect() {
     const e = await setStatusRemote(no, st);
     if (e) showToast(e);
   };
+  const [q, setQ] = useState('');
   const open = ledger.list.filter((o) => o.status === 'open').sort((a, b) => a.createdAt - b.createdAt);
+  const shown = q ? open.filter((o) => o.code.includes(q)) : open;
   const done = todays(ledger.list)
     .filter((o) => o.status === 'collected')
     .sort((a, b) => (b.collectedAt ?? 0) - (a.collectedAt ?? 0))
@@ -494,16 +493,29 @@ function Collect() {
         </div>
       </div>
 
-      {!open.length ? (
-        <p className="empty big-empty">No open orders. New orders from the counter show up here.</p>
+      <label className="findbox">
+        <span className="micro">FIND BY ORDER ID</span>
+        <input
+          className="field num"
+          inputMode="numeric"
+          maxLength={4}
+          placeholder="4 digits"
+          aria-label="Find order by ID"
+          value={q}
+          onChange={(e) => setQ(e.target.value.replace(/\D/g, ''))}
+        />
+      </label>
+
+      {!shown.length ? (
+        <p className="empty big-empty">{q ? `No open order with ID ${q}.` : 'No open orders. New orders from the counter show up here.'}</p>
       ) : (
         <div className="ocards">
-          {open.map((o) => {
+          {shown.map((o) => {
             const mins = Math.max(0, Math.floor((now - o.createdAt) / 60000));
             return (
               <article key={o.no} className="ocard" data-late={mins >= 10}>
                 <div className="ocard-top">
-                  <b className="num ono">#{o.no}</b>
+                  <b className="num ono">#{o.code}</b>
                   <span className="num age">{mins < 1 ? 'just now' : `${mins} min`}</span>
                 </div>
                 <p className="serif oname">{o.name || 'Guest'}</p>
@@ -536,7 +548,7 @@ function Collect() {
           <ul>
             {done.map((o) => (
               <li key={o.no}>
-                <b className="num">#{o.no}</b>
+                <b className="num">#{o.code}</b>
                 <span>{o.name || 'Guest'} · {itemsText(o)}</span>
                 <span className="num">{o.collectedAt ? timeStr(o.collectedAt) : ''}</span>
                 <button type="button" className="link" onClick={() => void setStatus(o.no, 'open')}>Undo</button>
@@ -558,8 +570,9 @@ function csvCell(v: string | number) {
 }
 
 function csvText(orders: Order[]) {
-  const head = ['Order', 'Date', 'Time', 'Name', 'Phone', 'Items', 'Jars', 'Payment', 'Total (INR)', 'Status', 'UPI ref'];
+  const head = ['Order ID', 'Seq', 'Date', 'Time', 'Name', 'Phone', 'Items', 'Jars', 'Payment', 'Total (INR)', 'Status', 'UPI ref'];
   const rows = orders.map((o) => [
+    o.code,
     o.no,
     dayKey(o.createdAt),
     timeStr(o.createdAt),
@@ -674,10 +687,10 @@ function Summary() {
         ) : (
           <ul className="recent-list">
             {all.map((o) => {
-              const link = waLink(o.phone, WHATSAPP.message({ no: o.no, name: o.name, items: itemsText(o), total: fmt(o.total) }));
+              const link = waLink(o.phone, WHATSAPP.message({ code: o.code, name: o.name, items: itemsText(o), total: fmt(o.total) }));
               return (
                 <li key={o.no} data-void={o.status === 'void'}>
-                  <b className="num">#{o.no}</b>
+                  <b className="num">#{o.code}</b>
                   <div>
                     <span>{o.name || 'Guest'} · {itemsText(o)}</span>
                     <small className="num">{timeStr(o.createdAt)} · {o.method} · {o.status}{o.waSent ? ' · WhatsApp sent' : ''}</small>
