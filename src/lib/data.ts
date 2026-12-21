@@ -14,6 +14,7 @@ export const ordersStore = mem<{ list: Order[]; loaded: boolean; error: string }
 
 type OrderRow = {
   no: number;
+  code: string | null;
   created_at: string;
   customer_name: string;
   phone: string;
@@ -39,6 +40,7 @@ function mapOrder(r: OrderRow): Order {
   }));
   return {
     no: r.no,
+    code: r.code ?? String(r.no),
     createdAt: Date.parse(r.created_at),
     name: r.customer_name,
     phone: r.phone,
