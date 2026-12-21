@@ -2042,3 +2042,16 @@ svg {
 img.jar-img {
   translate: 4.2% 0;
 }
+
+.findbox {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 16px;
+}
+.findbox .field {
+  width: 120px;
+  min-height: 44px;
+  text-align: center;
+  letter-spacing: 0.2em;
+}

@@ -19,7 +19,8 @@ export interface OrderItem {
 }
 
 export interface Order {
-  no: number;
+  no: number; // internal running number (ordering, API calls)
+  code: string; // random 4-digit order ID shown to customers
   createdAt: number;
   name: string;
   phone: string;

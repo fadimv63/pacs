@@ -25,9 +25,9 @@ export const WHATSAPP = {
   // Added in front of 10-digit numbers typed at the counter.
   countryCode: '91',
   // Text pre-filled when the counter person taps "Send on WhatsApp".
-  message: (o: { no: number; name: string; items: string; total: string }) =>
-    `Hi ${o.name || 'there'}, your ${BRAND.name} order #${o.no} is confirmed.\n` +
-    `${o.items}\nTotal ${o.total}.\nShow order #${o.no} at the collection counter.`,
+  message: (o: { code: string; name: string; items: string; total: string }) =>
+    `Hi ${o.name || 'there'}, your ${BRAND.name} order #${o.code} is confirmed.\n` +
+    `${o.items}\nTotal ${o.total}.\nShow order #${o.code} at the collection counter.`,
 };
 
 export const STORAGE_PREFIX = 'crumb.v2';
